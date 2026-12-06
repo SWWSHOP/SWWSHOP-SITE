@@ -552,7 +552,23 @@ async function initUser() {
   });
 
   // откуда заходит человек: Telegram или приложение (APP)
-  db.ref('users/' + uid + '/platforms/' + (window.SWW_APP ? 'app' : 'tg')).set(Date.now()).catch(() => {});
+  db.ref('users/' + uid + '/platforms/' + (window.SWW_APP ? (window.SWW_KIND === 'pwa' ? 'pwa' : 'app') : 'tg')).set(Date.now()).catch(() => {});
+
+  // время последнего открытия бесплатных кейсов хранится на сервере: вход с нового телефона/в приложении не сбрасывает ожидание
+  db.ref('users/' + uid + '/caseLast').on('value', s => {
+    const v = s.val() || {};
+    ['coupon', 'coin'].forEach(t => {
+      const server = Number(v[t] || 0);
+      const local = caseLastOpen[t] || 0;
+      if (server > local) {
+        caseLastOpen[t] = server;
+        try { localStorage.setItem(`sww_case_${t}_last`, String(server)); } catch (_) {}
+      } else if (local > server && local > 0) {
+        db.ref('users/' + uid + '/caseLast/' + t).set(local).catch(() => {});   // переносим старую локальную отметку на сервер
+      }
+    });
+    try { updateCaseTimers(); } catch (_) {}
+  });
 
   db.ref('users/' + uid + '/cashbackBoost').on('value', s => {
     cashbackBoost = s.val() || null;
@@ -2613,6 +2629,16 @@ async function openCase(type, paid) {
     if (!ok) { caseOpening[type] = false; toast('❌ Не удалось использовать бонусный кейс', '❌'); updateCaseTimers(); return; }
   }
 
+  // Бесплатное открытие: ожидание проверяем и ставим на сервере (нельзя обойти новым телефоном или входом в приложение)
+  if (!user.isAdmin && !useBonus && !paid) {
+    let okFree = false;
+    try {
+      const r = await db.ref('users/' + user.id + '/caseLast/' + type).transaction(cur => (cur && Date.now() - cur < cooldown) ? undefined : Date.now());
+      okFree = r.committed;
+    } catch (e) { okFree = false; }
+    if (!okFree) { caseOpening[type] = false; toast('⏳ Этот кейс уже открывали, подождите', '⏳'); updateCaseTimers(); return; }
+  }
+
   const btn = document.getElementById(`btn-${type}`);
   if (btn) { btn.disabled = true; btn.textContent = '🎁 Открываем...'; }
   const buyBtn = document.getElementById(`buy-${type}`);
@@ -2695,7 +2721,7 @@ async function openCase(type, paid) {
         } catch (e2) {}
       }
       else if (useBonus) { try { await db.ref('users/' + user.id + '/bonusCases/' + type).transaction(cur => (cur || 0) + 1); } catch (e2) {} }
-      else if (!user.isAdmin) { caseLastOpen[type] = prevLast; localStorage.setItem(`sww_case_${type}_last`, String(prevLast)); }
+      else if (!user.isAdmin) { caseLastOpen[type] = prevLast; localStorage.setItem(`sww_case_${type}_last`, String(prevLast)); try { await db.ref('users/' + user.id + '/caseLast/' + type).set(prevLast || null); } catch (_) {} }
       toast('❌ Не удалось выдать приз: ' + String((e && (e.code || e.message)) || e).slice(0, 80), '❌');
       updateCaseTimers();
     }
@@ -3667,23 +3693,24 @@ function userPlatforms(u) {
   const p = u.platforms || {};
   // старые пользователи (до приложения) заходили только из Telegram
   const tg = !!p.tg || !u.platforms;
-  const app = !!p.app;
-  return { tg, app };
+  return { tg, app: !!p.app, pwa: !!p.pwa };
 }
 function setUsersFilter(f) { usersFilter = f; renderUsers(); }
 function renderUsers() {
   const el = document.getElementById('usersContent');
   const all = Object.values(users);
   if (!all.length) { el.innerHTML = '<div class="empty-state"><div class="icon">👥</div><h3>Нет пользователей</h3></div>'; return; }
-  const cnt = { all: all.length, app: 0, tg: 0, both: 0 };
-  all.forEach(u => { const p = userPlatforms(u); if (p.app) cnt.app++; if (p.tg) cnt.tg++; if (p.app && p.tg) cnt.both++; });
-  const list = all.filter(u => { const p = userPlatforms(u); return usersFilter === 'all' ? true : usersFilter === 'app' ? p.app : usersFilter === 'tg' ? (p.tg && !p.app) : true; });
+  const cnt = { all: all.length, app: 0, pwa: 0, tgOnly: 0 };
+  all.forEach(u => { const p = userPlatforms(u); if (p.app) cnt.app++; if (p.pwa) cnt.pwa++; if (p.tg && !p.app && !p.pwa) cnt.tgOnly++; });
+  const list = all.filter(u => { const p = userPlatforms(u); return usersFilter === 'all' ? true : usersFilter === 'app' ? p.app : usersFilter === 'pwa' ? p.pwa : (p.tg && !p.app && !p.pwa); });
   const chip = (id, label) => `<button onclick="setUsersFilter('${id}')" style="padding:7px 12px;border-radius:20px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid ${usersFilter === id ? 'var(--accent)' : 'var(--border)'};background:${usersFilter === id ? 'var(--accent)' : 'var(--card)'};color:${usersFilter === id ? '#fff' : 'var(--text)'};">${label}</button>`;
-  const head = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">${chip('all', 'Все · ' + cnt.all)}${chip('app', '📱 APP · ' + cnt.app)}${chip('tg', '✈️ Только Telegram · ' + (cnt.tg - cnt.both))}</div>`;
+  const head = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">${chip('all', 'Все · ' + cnt.all)}${chip('app', '📱 APP · ' + cnt.app)}${chip('pwa', '🌐 PWA · ' + cnt.pwa)}${chip('tg', '✈️ Только Telegram · ' + cnt.tgOnly)}</div>`;
+  const badge = (txt, bg, col) => `<span style="font-size:10px;font-weight:800;padding:2px 7px;border-radius:10px;background:${bg};color:${col};margin-right:4px;">${txt}</span>`;
   el.innerHTML = head + list.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0)).map(u => {
     const p = userPlatforms(u);
-    const badges = (p.tg ? '<span style="font-size:10px;font-weight:800;padding:2px 7px;border-radius:10px;background:rgba(0,136,204,.18);color:#4cc3ff;margin-right:4px;">✈️ Telegram</span>' : '')
-      + (p.app ? '<span style="font-size:10px;font-weight:800;padding:2px 7px;border-radius:10px;background:rgba(6,255,165,.15);color:#06ffa5;">📱 APP</span>' : '');
+    const badges = (p.tg ? badge('✈️ Telegram', 'rgba(0,136,204,.18)', '#4cc3ff') : '')
+      + (p.app ? badge('📱 APP', 'rgba(6,255,165,.15)', '#06ffa5') : '')
+      + (p.pwa ? badge('🌐 PWA', 'rgba(255,176,32,.18)', '#ffb020') : '');
     return `
     <div class="order-card" style="cursor:pointer;" onclick="openUserEditor('${u.id}')">
       <div style="font-weight:700;font-size:14px;">${u.firstName || 'Юзер'} ${u.isAdmin ? '👑' : ''}</div>
