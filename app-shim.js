@@ -33,6 +33,7 @@
   };
   window.Telegram = { WebApp: wa };
   window.SWW_APP = true;
+  window.SWW_KIND = (location.hostname === 'localhost') ? 'app' : 'pwa';   // app = APK/IPA, pwa = сайт на экране «Домой»
   document.documentElement.classList.add('sww-app');
   // разрешение на уведомления о заказах (нужно владельцу)
   document.addEventListener('DOMContentLoaded', function () {
