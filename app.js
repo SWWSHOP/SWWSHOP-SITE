@@ -4244,18 +4244,18 @@ function renderAdventUser() {
     tiles += `<div onclick="${open && !got ? `claimAdventDay(${i})` : `advTileInfo(${i})`}" style="padding:12px 4px;border-radius:14px;text-align:center;cursor:pointer;background:var(--card);border:1px solid ${open && !got ? 'var(--accent)' : 'var(--border)'};opacity:${open || got ? 1 : .55};">
       <div style="font-size:11px;opacity:.7;">День ${i}</div>
       <div style="font-size:24px;margin:4px 0;">${got ? '✅' : open ? '🎁' : '🔒'}</div>
-      <div style="font-size:11px;color:var(--gold);min-height:14px;">${advShort(rw)}</div></div>`;
+      <div style="font-size:11px;color:var(--gold);min-height:14px;">${got ? advShort(rw) : ''}</div></div>`;
   }
   el.innerHTML = `
     <div style="font-size:13px;opacity:.75;margin-bottom:12px;">Закончится через ${fmtDur(a.endAt - nowMs())} · ${new Date(a.endAt).toLocaleString('ru-RU')}</div>
-    ${cur ? `<div style="padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--border);margin-bottom:12px;font-size:14px;">🎁 Сегодня: <b>${advEsc(advLabel(a.rewards && a.rewards[cur - 1]))}</b></div>` : ''}
+    ${cur ? `<div style="padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--border);margin-bottom:12px;font-size:14px;">🎁 День ${cur}: ${advClaims['d' + cur] ? '<b>уже получено ✅</b>' : '<b>подарок ждёт — нажми, чтобы открыть</b>'}</div>` : ''}
     <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;">${tiles}</div>`;
 }
 
 function advTileInfo(i) {
   const a = advent, label = advLabel(a.rewards && a.rewards[i - 1]);
   if (advClaims['d' + i]) toast('✅ Получено: ' + label, '🎁');
-  else toast(`🔒 Откроется через ${fmtDur(a.startAt + (i - 1) * 86400000 - nowMs())} · ${label}`, '🔒');
+  else toast(`🔒 День ${i} откроется через ${fmtDur(a.startAt + (i - 1) * 86400000 - nowMs())}`, '🔒');
 }
 
 async function claimAdventDay(d) {
