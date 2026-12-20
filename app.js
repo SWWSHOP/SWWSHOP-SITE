@@ -2776,7 +2776,7 @@ function renderProfile() {
         </button>
       ` : '')}
     </div>
-    <p style="text-align:center;font-size:11px;color:var(--text-dim);margin-top:24px;">SWWSHOP © ${new Date().getFullYear()}</p>
+    <p style="text-align:center;font-size:11px;color:var(--text-dim);margin-top:24px;">SNRCODE © ${new Date().getFullYear()}</p>
   `;
 
   getUserReferralStats().then(st => {
