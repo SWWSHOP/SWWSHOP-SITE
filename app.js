@@ -2511,12 +2511,6 @@ function updateCaseTimers() {
     const label = type === 'coupon' ? '🎁 Открыть кейс' : '🪙 Открыть кейс';
     const bonus = caseBonus[type] || 0;
     btnEl.disabled = false;
-    if (user.isAdmin) {
-      timerEl.innerHTML = '<span style="color:#06ffa5;">✅ Безлимит</span>';
-      btnEl.textContent = label;
-      btnEl.classList.remove('cooling');
-      return;
-    }
     const cooldown = type === 'coupon' ? CONFIG.CASES.COUPON_COOLDOWN_MS : CONFIG.CASES.COIN_COOLDOWN_MS;
     const left = cooldown - (Date.now() - caseLastOpen[type]);
     const bonusTxt = bonus > 0 ? ` · 🎟 бонусных: ${bonus}` : '';
@@ -2547,7 +2541,7 @@ async function openCase(type, paid) {
     toast(`❌ Не хватает монет: нужно ${price} 🪙, у вас ${user.balance || 0}`, '❌');
     return;
   }
-  const onCooldown = !paid && !user.isAdmin && Date.now() - caseLastOpen[type] < cooldown;
+  const onCooldown = !paid && Date.now() - caseLastOpen[type] < cooldown;
   if (onCooldown && !(caseBonus[type] || 0)) {
     const left = cooldown - (Date.now() - caseLastOpen[type]);
     toast(`⏳ Следующий кейс через ${formatCooldown(left)}`, '⏳');
@@ -2776,7 +2770,7 @@ function renderProfile() {
         </button>
       ` : '')}
     </div>
-    <p style="text-align:center;font-size:11px;color:var(--text-dim);margin-top:24px;">SNRCODE © ${new Date().getFullYear()}</p>
+    <p style="text-align:center;font-size:11px;color:var(--text-dim);margin-top:24px;">SWWSHOP © ${new Date().getFullYear()}</p>
   `;
 
   getUserReferralStats().then(st => {
@@ -4468,6 +4462,7 @@ function closeIosNotif() {
 }
 
 function showArrivalsNotif() {
+  return; // «Недавние поступления» отключены
   try { if (sessionStorage.getItem('sww_notif_shown')) return; sessionStorage.setItem('sww_notif_shown', '1'); } catch (_) {}
   if (document.getElementById('iosNotif')) return;
   const { rows, more } = collectRecentArrivals(5);
@@ -4552,7 +4547,7 @@ function faqTopics() {
     { id: 'find', icon: '🔍', name: 'Как найти товар', sub: 'Категории и поиск', steps: [
       'На вкладке <b>«Каталог»</b> товары разложены по категориям, нажмите на нужную.',
       'Внутри категории есть строка <b>🔍 Поиск</b>: начните вводить название.',
-      'Товары, которых нет, серые и помечены «Нет в наличии». Чтобы не пропустить новинки, смотрите уведомление <b>«Недавние поступления»</b> при входе.',
+      'Товары, которых нет, серые и помечены «Нет в наличии».',
       'Характеристики видны прямо на карточке: <b>мг</b> для жидкостей, шайб, одноразок и прочего, <b>Ом и Вт</b> для испарителей.'
     ], actions: [{ t: '🛍 Открыть каталог', js: "faqGoPage('catalog')" }] },
     { id: 'coins', icon: '🪙', name: 'Монеты и кешбек', sub: 'SWWCOIN: как получить и потратить', steps: [
