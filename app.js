@@ -13,6 +13,11 @@ if (typeof firebase === 'undefined') {
   throw new Error('firebase not loaded');
 }
 
+// Экранирование чужих данных перед вставкой в HTML (защита от XSS)
+function escH(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 const CONFIG = {
   // Токен бота НЕ хранится в коде. Он лежит в БД (secrets/botToken) и доступен только админу после входа в «Консоли».
   // Если используете воркер (необязательно), вставьте сюда его URL.
@@ -20,8 +25,6 @@ const CONFIG = {
   // Адрес защищённого сервера (Cloudflare Worker). Все деньги, кейсы и заказы проходят через него.
   API: 'https://sww-api.cernyjila700.workers.dev',
   CHAT_ID: '5993502384',
-  // Уведомления владельцу на iPhone через приложение ntfy (работают, даже когда всё закрыто). Тема секретная — никому не показывайте.
-  NTFY_TOPIC: 'sww-1ea5e316d5041b91',
   ADMIN_TELEGRAM_ID: 5993502384,
   BOT_USERNAME: 'SWWSHOPBOT',
   APP_NAME: 'SHOP',
@@ -394,88 +397,6 @@ async function getOrCreateReferralCode(uid) {
 function getReferralLink() {
   if (!user?.referralCode) return '';
   return `https://t.me/${CONFIG.BOT_USERNAME}/${CONFIG.APP_NAME}?startapp=ref_${user.referralCode}`;
-}
-
-async function handleReferral(startParam, uid, existingUserData) {
-  if (!startParam || !startParam.startsWith('ref_')) return false;
-  const refCode = startParam.replace('ref_', '').toUpperCase();
-  if (existingUserData?.referredBy) return false;
-  const snap = await db.ref('users').orderByChild('referralCode').equalTo(refCode).once('value');
-  const found = snap.val();
-  if (!found) return false;
-  const referrerUid = Object.keys(found)[0];
-  if (referrerUid === uid) return false;
-  await db.ref('users/' + uid).update({ referredBy: referrerUid, referredAt: Date.now() });
-  await db.ref('users/' + referrerUid + '/referrals/' + uid).set({
-    joinedAt: Date.now(),
-    firstName: user.firstName || 'Пользователь',
-    username: user.username || '',
-    telegramId: user.telegramId || null,
-    totalOrders: 0, totalSum: 0
-  });
-  const refTgId = found[referrerUid].telegramId;
-  if (refTgId && BOT_TOKEN && !BOT_TOKEN.startsWith('__')) {
-    fetch(`${tgBase()}/sendMessage`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: refTgId,
-        text: `🎉 По вашей ссылке зарегистрировался новый пользователь!\n\n👤 ${user.firstName}${user.username ? ' @' + user.username : ''}`
-      })
-    }).catch(() => {});
-  }
-  user.referredBy = referrerUid;
-  toast('🎉 Вы пришли по реферальной ссылке!', '🎁');
-  return true;
-}
-
-async function checkReferralRewards(uid) {
-  const refSnap = await db.ref('users/' + uid + '/referrals').once('value');
-  const refs = refSnap.val();
-  if (!refs) return;
-  for (const refUid of Object.keys(refs)) {
-    const ordersSnap = await db.ref('orders').orderByChild('userId').equalTo(refUid).once('value');
-    const ordersVal = ordersSnap.val() || {};
-    const list = Object.values(ordersVal);
-    const completed = list.filter(o => o.status === 'completed');
-    if (completed.length >= CONFIG.REFERRAL.MIN_REFERRAL_ORDERS) {
-      const totalSum = completed.reduce((s, o) => s + (o.totalPrice || o.total || 0), 0);
-      if (totalSum >= CONFIG.REFERRAL.MIN_REFERRAL_SUM) {
-        const rewardSnap = await db.ref('users/' + uid + '/referrals/' + refUid + '/rewardPaid').once('value');
-        if (!rewardSnap.val()) await giveReferrerReward(uid, refUid, totalSum);
-      }
-    }
-    await db.ref('users/' + uid + '/referrals/' + refUid).update({
-      totalOrders: list.length,
-      totalSum: list.reduce((s, o) => s + (o.totalPrice || o.total || 0), 0),
-      lastUpdated: Date.now()
-    });
-  }
-}
-
-async function giveReferrerReward(referrerUid, referralUid, referralSum) {
-  const thousands = Math.floor(referralSum / CONFIG.REFERRAL.MIN_REFERRAL_SUM);
-  const rewardPercent = thousands * CONFIG.REFERRAL.REFERRER_REWARD;
-  if (rewardPercent <= 0) return;
-  const code = 'REF-' + Math.random().toString(36).slice(2, 6).toUpperCase();
-  await db.ref('promos/' + code).set({
-    discount: rewardPercent, used: false, created: Date.now(),
-    type: 'referral', userId: referrerUid, uses: 0, maxUses: 1
-  });
-  await db.ref('users/' + referrerUid + '/referrals/' + referralUid + '/rewardPaid').set({
-    paid: true, code, percent: rewardPercent, sum: referralSum, paidAt: Date.now()
-  });
-  const tgSnap = await db.ref('users/' + referrerUid + '/telegramId').once('value');
-  const tgId = tgSnap.val();
-  if (tgId && BOT_TOKEN && !BOT_TOKEN.startsWith('__')) {
-    fetch(`${tgBase()}/sendMessage`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: tgId,
-        text: `🎁 <b>Реферальная награда!</b>\n\nВаш реферал сделал заказов на <b>${referralSum}₽</b>\nВам начислена скидка <b>${rewardPercent}%</b>\n\nПромокод: <code>${code}</code>`,
-        parse_mode: 'HTML'
-      })
-    }).catch(() => {});
-  }
 }
 
 async function getUserReferralStats() {
@@ -1798,9 +1719,9 @@ function itemLabel(c, admin) {
 // HTML: название + заметная плашка с характеристикой под ним
 function itemLabelHtml(c, admin) {
   const sp = cartSpec(c);
-  if (sp) return `${c.name}<span class="spec-badge">${sp}</span>`;
-  if (admin && c && c.category === 'coils') return `${c.name}<span class="spec-badge warn">⚠️ Ом не указан в товаре</span>`;
-  return c.name;
+  if (sp) return `${escH(c.name)}<span class="spec-badge">${escH(sp)}</span>`;
+  if (admin && c && c.category === 'coils') return `${escH(c.name)}<span class="spec-badge warn">⚠️ Ом не указан в товаре</span>`;
+  return escH(c.name);
 }
 
 function getStockForCartItem(c) {
@@ -1962,9 +1883,9 @@ function renderOrder() {
     ${cart.length ? `
       <section class="section">
         <div class="section-title">📋 Данные заказа</div>
-        <div class="field"><label>Ваше имя *</label><input type="text" id="orderName" value="${user.firstName || ''}" /></div>
-        <div class="field"><label>Телефон *</label><input type="tel" id="orderPhone" value="${user.phone || ''}" /></div>
-        <div class="field"><label>Username *</label><input type="text" id="orderUsername" value="${user.contactUsername || (user.username ? '@' + user.username : '')}" /></div>
+        <div class="field"><label>Ваше имя *</label><input type="text" id="orderName" value="${escH(user.firstName || '')}" /></div>
+        <div class="field"><label>Телефон *</label><input type="tel" id="orderPhone" value="${escH(user.phone || '')}" /></div>
+        <div class="field"><label>Username *</label><input type="text" id="orderUsername" value="${escH(user.contactUsername || (user.username ? '@' + user.username : ''))}" /></div>
         <div class="field">
           <label>Способ оплаты *</label>
           <select id="orderPayment">
@@ -2611,7 +2532,7 @@ function renderProfile() {
   const stats = getUserStats();
   const activeOrders = userOrders.filter(o => o.status === 'pending').length;
   const avatar = user.photoUrl
-    ? `<img src="${user.photoUrl}" onerror="this.style.display='none';this.parentElement.textContent='${(user.firstName || '?')[0].toUpperCase()}'"/>`
+    ? `<img src="${escH(user.photoUrl)}" data-letter="${escH((user.firstName || '?')[0].toUpperCase())}" onerror="this.parentElement.textContent=this.dataset.letter"/>`
     : (user.firstName || '?')[0].toUpperCase();
 
   document.getElementById('app').innerHTML = `
@@ -2620,7 +2541,7 @@ function renderProfile() {
       <div class="profile-user">
         <div class="profile-avatar">${avatar}</div>
         <div class="profile-info">
-          <h2>${user.firstName}${user.username ? ' · @' + user.username : ''}</h2>
+          <h2>${escH(user.firstName)}${user.username ? ' · @' + escH(user.username) : ''}</h2>
           <div class="profile-id" onclick="copyText('${user.shortId}')">🆔 ${user.shortId}</div>
           <div class="profile-role ${user.isAdmin ? 'admin' : ''}">
             ${user.isAdmin ? '👑 АДМИНИСТРАТОР' : '🛍 ПОКУПАТЕЛЬ'}
@@ -2656,7 +2577,7 @@ function renderProfile() {
           </div>
           <div>
             <div style="font-size:14px;font-weight:600;">Телефон</div>
-            <div style="font-size:12px;color:var(--text-dim);">${user.phone || 'Не указан'}</div>
+            <div style="font-size:12px;color:var(--text-dim);">${escH(user.phone || 'Не указан')}</div>
           </div>
         </div>
         <span style="font-size:12px;color:var(--accent);font-weight:600;">${user.phone ? 'Изм.' : '+'}</span>
@@ -2855,12 +2776,12 @@ function showOrderDetail(order, isAdminView) {
       <span class="order-status ${st.cls}" style="font-size:13px;padding:6px 16px;">${st.txt}</span>
     </div>
     <div class="order-detail-row"><span class="lbl">Дата:</span><span class="val">${new Date(order.date).toLocaleString('ru-RU')}</span></div>
-    <div class="order-detail-row"><span class="lbl">Клиент:</span><span class="val">${order.userName || '—'}</span></div>
-    <div class="order-detail-row"><span class="lbl">ID:</span><span class="val" style="font-family:monospace;">${order.userShortId || '—'}</span></div>
-    <div class="order-detail-row"><span class="lbl">Телефон:</span><span class="val">${order.userPhone || '—'}</span></div>
-    <div class="order-detail-row"><span class="lbl">Username:</span><span class="val">${order.userUsername || '—'}</span></div>
-    <div class="order-detail-row"><span class="lbl">Оплата:</span><span class="val">${order.payment || '—'}</span></div>
-    ${order.comment ? `<div class="order-detail-row"><span class="lbl">Комментарий:</span><span class="val">${order.comment}</span></div>` : ''}
+    <div class="order-detail-row"><span class="lbl">Клиент:</span><span class="val">${escH(order.userName || '—')}</span></div>
+    <div class="order-detail-row"><span class="lbl">ID:</span><span class="val" style="font-family:monospace;">${escH(order.userShortId || '—')}</span></div>
+    <div class="order-detail-row"><span class="lbl">Телефон:</span><span class="val">${escH(order.userPhone || '—')}</span></div>
+    <div class="order-detail-row"><span class="lbl">Username:</span><span class="val">${escH(order.userUsername || '—')}</span></div>
+    <div class="order-detail-row"><span class="lbl">Оплата:</span><span class="val">${escH(order.payment || '—')}</span></div>
+    ${order.comment ? `<div class="order-detail-row"><span class="lbl">Комментарий:</span><span class="val">${escH(order.comment)}</span></div>` : ''}
     <div style="margin-top:16px;">
       <div class="section-title" style="font-size:14px;">📋 Товары</div>
       ${(order.items || []).map(it => `<div class="order-detail-row"><span class="lbl">${itemLabelHtml(it, true)}</span><span class="val">× ${it.qty || 1} = ${it.price * (it.qty || 1)} ₽</span></div>`).join('')}
@@ -2913,8 +2834,8 @@ function renderMyPromos() {
 
 function openContactEditor() {
   document.getElementById('contactEditorContent').innerHTML = `
-    <div class="field"><label>Номер телефона</label><input type="tel" id="editPhone" value="${user.phone || ''}" /></div>
-    <div class="field"><label>Username в Telegram</label><input type="text" id="editContactUsername" value="${user.contactUsername || ''}" /></div>
+    <div class="field"><label>Номер телефона</label><input type="tel" id="editPhone" value="${escH(user.phone || '')}" /></div>
+    <div class="field"><label>Username в Telegram</label><input type="text" id="editContactUsername" value="${escH(user.contactUsername || '')}" /></div>
     <button class="btn btn-primary btn-block" onclick="saveContacts()">💾 Сохранить</button>
   `;
   openOverlay('contactEditorOverlay');
@@ -3279,7 +3200,7 @@ function renderAdmin() {
       <label>Пользователь</label>
       <select id="shortIdUserSelect">
         <option value="">-- Выберите --</option>
-        ${Object.values(users).map(u => `<option value="${u.id}">${u.firstName || 'Без имени'} (${u.shortId || u.id})</option>`).join('')}
+        ${Object.values(users).map(u => `<option value="${u.id}">${escH(u.firstName || 'Без имени')} (${escH(u.shortId || u.id)})</option>`).join('')}
       </select>
     </div>
     <div class="field">
@@ -3472,10 +3393,10 @@ function renderAllOrders() {
     const items = o.items || [];
     const details = open ? `
       <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;" onclick="event.stopPropagation()">
-        ${row('Телефон:', o.userPhone || '—')}
-        ${row('Username:', o.userUsername || '—')}
-        ${row('Оплата:', o.payment || '—')}
-        ${o.comment ? row('Комментарий:', o.comment) : ''}
+        ${row('Телефон:', escH(o.userPhone || '—'))}
+        ${row('Username:', escH(o.userUsername || '—'))}
+        ${row('Оплата:', escH(o.payment || '—'))}
+        ${o.comment ? row('Комментарий:', escH(o.comment)) : ''}
         <div style="margin:10px 0 4px;font-size:13px;font-weight:700;">📋 Товары</div>
         ${items.map(it => row(itemLabelHtml(it, true), `× ${it.qty || 1} = ${it.price * (it.qty || 1)} ₽`)).join('')}
         ${o.subtotal != null ? row('Подытог:', o.subtotal + ' ₽') : ''}
@@ -3494,7 +3415,7 @@ function renderAllOrders() {
           <div>
             <div class="order-id">#${o.id}</div>
             <div class="order-date">${new Date(o.date).toLocaleString('ru-RU')}</div>
-            <div style="font-size:11px;color:var(--text-dim);margin-top:4px;">👤 ${o.userName} · ${o.userShortId || ''}</div>
+            <div style="font-size:11px;color:var(--text-dim);margin-top:4px;">👤 ${escH(o.userName)} · ${escH(o.userShortId || '')}</div>
           </div>
           <span class="order-status ${s.c}">${s.t}</span>
         </div>
@@ -3552,10 +3473,10 @@ function renderUsers() {
       + (p.pwa ? badge('🌐 PWA', 'rgba(255,176,32,.18)', '#ffb020') : '');
     return `
     <div class="order-card" style="cursor:pointer;" onclick="openUserEditor('${u.id}')">
-      <div style="font-weight:700;font-size:14px;">${u.firstName || 'Юзер'} ${u.isAdmin ? '👑' : ''}</div>
-      <div style="font-size:11px;color:var(--text-dim);margin-top:2px;">${u.username ? '@' + u.username : ''} · ${u.shortId || u.id}</div>
+      <div style="font-weight:700;font-size:14px;">${escH(u.firstName || 'Юзер')} ${u.isAdmin ? '👑' : ''}</div>
+      <div style="font-size:11px;color:var(--text-dim);margin-top:2px;">${u.username ? '@' + escH(u.username) : ''} · ${escH(u.shortId || u.id)}</div>
       <div style="margin-top:5px;">${badges}</div>
-      <div style="font-size:11px;color:var(--gold);margin-top:4px;">🪙 ${u.balance || 0} SWWCOIN</div>
+      <div style="font-size:11px;color:var(--gold);margin-top:4px;">🪙 ${escH(u.balance || 0)} SWWCOIN</div>
     </div>`;
   }).join('');
 }
@@ -3565,11 +3486,11 @@ function openUserEditor(uid) {
   if (!u) return;
   document.getElementById('editUserContent').innerHTML = `
     <div style="text-align:center;margin-bottom:16px;">
-      <div style="font-size:16px;font-weight:700;">${u.firstName || 'Юзер'} ${u.username ? '@' + u.username : ''}</div>
+      <div style="font-size:16px;font-weight:700;">${escH(u.firstName || 'Юзер')} ${u.username ? '@' + escH(u.username) : ''}</div>
       <div style="font-size:11px;color:var(--text-dim);margin-top:4px;font-family:monospace;">${uid}</div>
     </div>
-    <div class="field"><label>Short ID</label><input type="text" id="euShortId" value="${u.shortId || ''}" /></div>
-    <div class="field"><label>Баланс SWWCOIN</label><input type="number" id="euBalance" value="${u.balance || 0}" /></div>
+    <div class="field"><label>Short ID</label><input type="text" id="euShortId" value="${escH(u.shortId || '')}" /></div>
+    <div class="field"><label>Баланс SWWCOIN</label><input type="number" id="euBalance" value="${escH(u.balance || 0)}" /></div>
     <button class="btn btn-primary btn-block" onclick="saveUserEditor('${uid}')">💾 Сохранить</button>
     <button class="btn btn-gold btn-block" style="margin-top:8px;" onclick="quickGivePromo('${uid}')">🎁 Выдать скидку 10%</button>
     <button class="btn btn-warning btn-block" style="margin-top:8px;" onclick="quickGiveCoins('${uid}', 100)">🪙 Выдать 100 монет</button>
@@ -3654,7 +3575,7 @@ function renderConsole() {
       <label>Кому</label>
       <select id="consoleUser" class="field">
         <option value="__all__">📢 Всем пользователям</option>
-        ${Object.values(users).filter(u => u.telegramId).map(u => `<option value="${u.id}">${u.firstName} (${u.shortId || u.id})</option>`).join('')}
+        ${Object.values(users).filter(u => u.telegramId).map(u => `<option value="${u.id}">${escH(u.firstName)} (${escH(u.shortId || u.id)})</option>`).join('')}
       </select>
     </div>
     <div class="bc-toolbar">
@@ -4059,7 +3980,7 @@ function renderAllPromosAdmin() {
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <div style="flex:1;min-width:0;">
             <div style="font-weight:700;color:var(--warning);font-size:13px;">${p.discount}% · ${code}</div>
-            <div style="font-size:10px;color:var(--text-dim);">${owner} · ${p.used ? '❌' : promoExpired(p) ? '🔥 сгорел' : '✅'}${p.expiresAt && !p.used && !promoExpired(p) ? ' · ' + promoLeftText(p) : ''}</div>
+            <div style="font-size:10px;color:var(--text-dim);">${escH(owner)} · ${p.used ? '❌' : promoExpired(p) ? '🔥 сгорел' : '✅'}${p.expiresAt && !p.used && !promoExpired(p) ? ' · ' + promoLeftText(p) : ''}</div>
           </div>
           <button class="btn btn-danger btn-sm" onclick="adminDeletePromo('${code}')">✕</button>
         </div>
@@ -4807,10 +4728,10 @@ function showActivityUser(uid) {
       <div class="order-card" style="cursor:default;">
         <div class="order-head">
           <div class="order-id" style="font-family:inherit;">${fmtWhen(s.start)}${actBadge(s.pl)}</div>
-          <span class="order-status status-pending">${fmtSec(s.act || 0)}</span>
+          <span class="order-status status-pending">${fmtSec(Number(s.act) || 0)}</span>
         </div>
         <div class="act-timeline">
-          ${(s.ev || []).map(e => `<div class="act-ev"><span class="act-t">${e[0] >= 60 ? Math.floor(e[0] / 60) + ':' + String(e[0] % 60).padStart(2, '0') : e[0] + 'с'}</span><span>${ACT_ICON[e[1]] || '•'} ${advEsc(e[2])}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-dim);">Нет действий</div>'}
+          ${(s.ev || []).map(e => [Number(e[0]) || 0, e[1], e[2]]).map(e => `<div class="act-ev"><span class="act-t">${e[0] >= 60 ? Math.floor(e[0] / 60) + ':' + String(e[0] % 60).padStart(2, '0') : e[0] + 'с'}</span><span>${ACT_ICON[e[1]] || '•'} ${advEsc(e[2])}</span></div>`).join('') || '<div style="font-size:12px;color:var(--text-dim);">Нет действий</div>'}
         </div>
       </div>`).join('')}`;
 }
@@ -4985,6 +4906,8 @@ async function appLoginConfirm(token) {
   if (!/^[A-Za-z0-9]{8}$/.test(token)) return false;
   const initData = window.Telegram?.WebApp?.initData;
   if (!initData) return false;
+  // защита от выманивания кода: вход даёт полный доступ к аккаунту
+  if (!confirm('Подтверждайте, только если вы САМИ сейчас входите в приложение SWWAPP на своём телефоне. Если код вам кто-то прислал, нажмите «Отмена».')) return false;
   await api('/login/confirm', { code: token, initData });
   try { window.Telegram.WebApp.showAlert('✅ Вход в SWWAPP подтверждён. Вернитесь в приложение.'); }
   catch (_) { alert('✅ Вход в SWWAPP подтверждён. Вернитесь в приложение.'); }
@@ -5090,7 +5013,7 @@ function showUserNotifs(items) {
     <div class="ios-notif-list">
       ${items.slice(0, 5).map(i => one
         ? `<div class="ios-notif-row"><span class="ios-notif-nm">${advEsc(i.text)}</span></div>`
-        : `<div class="ios-notif-row"><span class="ios-notif-ico">${i.icon}</span><span class="ios-notif-nm">${advEsc(i.title)}</span><span class="ios-notif-spec">${advEsc(i.text)}</span></div>`).join('')}
+        : `<div class="ios-notif-row"><span class="ios-notif-ico">${escH(i.icon)}</span><span class="ios-notif-nm">${advEsc(i.title)}</span><span class="ios-notif-spec">${advEsc(i.text)}</span></div>`).join('')}
       ${items.length > 5 ? `<div class="ios-notif-more">и ещё ${items.length - 5}</div>` : ''}
     </div>`;
   document.body.appendChild(el);
